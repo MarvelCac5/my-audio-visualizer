@@ -3,85 +3,238 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Audio Visualizer</title>
+    <title>Record Player Visualizer</title>
+    <style>
+        body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #fff; font-family: system-ui, sans-serif; color: #222; }
+        canvas { max-width: 100%; height: auto; touch-action: none; }
+        label { padding: 10px 18px; border: 2px solid #222; border-radius: 8px; cursor: pointer; }
+        label:focus-within { outline: 3px solid #f0a030; }
+        input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+        p { margin: 0; min-height: 1.4em; text-align: center; padding: 0 12px; }
+    </style>
 </head>
 <body>
-    <input type="file" id="file" accept="audio/*" />
-    <audio id="audio" controls></audio>
+    <label>Choose a song<input type="file" id="file" accept="audio/*"></label>
+    <p id="hint">Choose a song, then drag the needle onto the record.</p>
+    <audio id="audio"></audio>
     <canvas id="canvas" width="800" height="600"></canvas>
 
     <script>
         const file = document.getElementById("file");
         const audio = document.getElementById("audio");
         const canvas = document.getElementById("canvas");
+        const hint = document.getElementById("hint");
         const ctx = canvas.getContext("2d");
+
+        const TAU = Math.PI * 2;
+        const PIVOT = { x: 250, y: -130 };  // relative to the record's center
+        const ARM = 250;
+        const REST = Math.PI / 2;           // arm pointing straight down, beside the record
+        const ON_RECORD = 116 * Math.PI / 180;
+        const MAX = 138 * Math.PI / 180;
+
+        let armAngle = REST;
+        let dragging = false;
+        let playing = false;
+        let progress = 0;   // 0 = record player, 1 = visualizer
+        let spin = 0;
+        let last = performance.now();
+        let audioCtx, analyzer, data;
+        let view = { x: 340, y: 300, s: 1 };
 
         file.onchange = () => {
             if (!file.files.length) return;
-
+            stop();
+            URL.revokeObjectURL(audio.src);
             audio.src = URL.createObjectURL(file.files[0]);
+            hint.textContent = "Now drag the needle onto the record.";
         };
 
-        let audioCtx;
-        let analyzer;
-        let data;
+        function setupAudio() {
+            if (audioCtx) return;
+            audioCtx = new AudioContext();
+            const source = audioCtx.createMediaElementSource(audio);
+            analyzer = audioCtx.createAnalyser();
+            analyzer.fftSize = 256;
+            analyzer.smoothingTimeConstant = 0.7;
+            source.connect(analyzer);
+            analyzer.connect(audioCtx.destination);
+            data = new Uint8Array(analyzer.frequencyBinCount);
+        }
 
-        audio.onplay = () => {
-            if (!audioCtx) {
-                audioCtx = new AudioContext();
-
-                const source = audioCtx.createMediaElementSource(audio);
-                analyzer = audioCtx.createAnalyser();
-
-                source.connect(analyzer);
-                analyzer.connect(audioCtx.destination);
-
-                analyzer.fftSize = 256;
-                analyzer.smoothingTimeConstant = 0.5;
-
-                data = new Uint8Array(analyzer.frequencyBinCount);
-
-                draw();
+        async function start() {
+            setupAudio();
+            try {
+                await audioCtx.resume();
+                await audio.play();
+                playing = true;
+                hint.textContent = "Click the record to lift the needle.";
+            } catch (e) {
+                stop();
+                hint.textContent = "That file couldn't play. Try another song.";
             }
+        }
 
-            audioCtx.resume();
+        function stop() {
+            audio.pause();
+            playing = false;
+            armAngle = REST;
+        }
+
+        audio.onended = () => {
+            stop();
+            hint.textContent = "Drag the needle onto the record to play it again.";
         };
 
-        function draw() {
-            analyzer.getByteFrequencyData(data);
+        // Pointer position in the record's own coordinates
+        function pointer(e) {
+            const r = canvas.getBoundingClientRect();
+            return {
+                x: ((e.clientX - r.left) * canvas.width / r.width - view.x) / view.s,
+                y: ((e.clientY - r.top) * canvas.height / r.height - view.y) / view.s
+            };
+        }
 
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const needleTip = () => ({
+            x: PIVOT.x + Math.cos(armAngle) * ARM,
+            y: PIVOT.y + Math.sin(armAngle) * ARM
+        });
 
-            const centerX = canvas.width / 2;
-            const centerY = canvas.height / 2;
-            const radius = 100; // size of the big circle in the middle
-            const maxBarHeight = 150; // maximum length of each rectangle
+        canvas.onpointerdown = (e) => {
+            const p = pointer(e);
+            if (playing) {
+                if (Math.hypot(p.x, p.y) < 170) {
+                    stop();
+                    hint.textContent = "Drag the needle back on to keep playing.";
+                }
+                return;
+            }
+            const tip = needleTip();
+            if (Math.hypot(p.x - tip.x, p.y - tip.y) < 55) {
+                dragging = true;
+                canvas.setPointerCapture(e.pointerId);
+            }
+        };
 
-            // draw the center circle
+        canvas.onpointermove = (e) => {
+            const p = pointer(e);
+            const tip = needleTip();
+            canvas.style.cursor = dragging ? "grabbing"
+                : !playing && Math.hypot(p.x - tip.x, p.y - tip.y) < 55 ? "grab"
+                : playing && Math.hypot(p.x, p.y) < 170 ? "pointer" : "default";
+            if (!dragging) return;
+            const a = Math.atan2(p.y - PIVOT.y, p.x - PIVOT.x);
+            armAngle = Math.min(MAX, Math.max(REST, a));
+        };
+
+        canvas.onpointerup = () => {
+            if (!dragging) return;
+            dragging = false;
+            if (armAngle < ON_RECORD) {
+                armAngle = REST;
+            } else if (!audio.src) {
+                armAngle = REST;
+                hint.textContent = "Choose a song first, then drag the needle.";
+            } else {
+                start();
+            }
+        };
+
+        canvas.onpointercancel = () => { dragging = false; armAngle = REST; };
+
+        function circle(x, y, r, color) {
             ctx.beginPath();
-            ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-            ctx.fillStyle = "#111";
+            ctx.arc(x, y, r, 0, TAU);
+            ctx.fillStyle = color;
             ctx.fill();
+        }
 
-            const barWidth = (2 * Math.PI * radius) / data.length;
+        function line(x1, y1, x2, y2, width, color) {
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.lineWidth = width;
+            ctx.lineCap = "round";
+            ctx.strokeStyle = color;
+            ctx.stroke();
+        }
 
-            for (let i = 0; i < data.length; i++) {
-                const height = (data[i] / 255) * maxBarHeight;
-                const angle = (i / data.length) * Math.PI * 2;
-
+        function drawBars(amount) {
+            if (!data) return;
+            analyzer.getByteFrequencyData(data);
+            const count = 96;
+            for (let i = 0; i < count; i++) {
+                // mirror the spectrum so bars fill the whole circle
+                const j = i < count / 2 ? i : count - 1 - i;
+                const height = (data[Math.floor(j * 1.8)] / 255) * 145 * amount;
                 ctx.save();
-                ctx.translate(centerX, centerY);
-                ctx.rotate(angle);
-
-                ctx.fillStyle = `hsl(${(i / data.length) * 360 + 5}, 80%, 60%)`;
-                // draw rectangle starting from the edge of the circle outward
-                ctx.fillRect(-barWidth / 2, radius, barWidth - 1, height);
-
+                ctx.rotate(Math.PI + (i + 0.5) / count * TAU);
+                ctx.fillStyle = `hsl(${j / (count / 2) * 55 + 5}, 85%, 58%)`;
+                ctx.fillRect(-2, 170, 4, height / view.s);
                 ctx.restore();
             }
+        }
 
+        function draw(now) {
+            const dt = Math.min((now - last) / 1000, 0.05);
+            last = now;
+            progress = Math.min(1, Math.max(0, progress + (playing ? dt : -dt) / 1.2));
+            if (playing) spin += dt * 3.5;
+
+            const t = progress * progress * (3 - 2 * progress);
+            view = { x: 340 + 60 * t, y: 300, s: 1 - 0.42 * t };
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save();
+            ctx.translate(view.x, view.y);
+            ctx.scale(view.s, view.s);
+
+            // wooden base, fades as the player shrinks
+            ctx.globalAlpha = 1 - t;
+            ctx.beginPath();
+            ctx.roundRect(-200, -210, 520, 420, 24);
+            ctx.fillStyle = "#a8673a";
+            ctx.fill();
+            circle(0, 0, 184, "#c9c9cc");
+            ctx.globalAlpha = 1;
+
+            drawBars(t);
+
+            // vinyl
+            circle(0, 0, 170, "#111");
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = "#2c2c2c";
+            for (let r = 76; r < 164; r += 9) {
+                ctx.beginPath();
+                ctx.arc(0, 0, r, 0, TAU);
+                ctx.stroke();
+            }
+            ctx.save();
+            ctx.rotate(spin);
+            circle(0, 0, 60, "#e8583f");
+            circle(0, -36, 9, "#f4d23c");
+            ctx.restore();
+            circle(0, 0, 6, "#ddd");
+
+            // tonearm
+            ctx.globalAlpha = 1 - t;
+            const tip = needleTip();
+            circle(PIVOT.x, PIVOT.y, 34, "#777");
+            line(PIVOT.x, PIVOT.y, tip.x, tip.y, 10, "#e4e4e7");
+            circle(PIVOT.x, PIVOT.y, 16, "#ddd");
+            ctx.save();
+            ctx.translate(tip.x, tip.y);
+            ctx.rotate(armAngle - REST);
+            ctx.fillStyle = "#222";
+            ctx.fillRect(-13, -20, 26, 40);
+            ctx.restore();
+            circle(tip.x, tip.y, 4, "#f4d23c");
+
+            ctx.restore();
             requestAnimationFrame(draw);
         }
+
+        requestAnimationFrame(draw);
     </script>
 </body>
 </html>
