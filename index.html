@@ -2,15 +2,86 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Audio Visualizer</title>
 </head>
 <body>
-    <input type="file" id="file" accept="audio/*">
+    <input type="file" id="file" accept="audio/*" />
     <audio id="audio" controls></audio>
-    <canvas id="canvas" width="800" height="300"></canvas>
+    <canvas id="canvas" width="800" height="600"></canvas>
 
     <script>
-        // javascript goes here later!
+        const file = document.getElementById("file");
+        const audio = document.getElementById("audio");
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+
+        file.onchange = () => {
+            if (!file.files.length) return;
+
+            audio.src = URL.createObjectURL(file.files[0]);
+        };
+
+        let audioCtx;
+        let analyzer;
+        let data;
+
+        audio.onplay = () => {
+            if (!audioCtx) {
+                audioCtx = new AudioContext();
+
+                const source = audioCtx.createMediaElementSource(audio);
+                analyzer = audioCtx.createAnalyser();
+
+                source.connect(analyzer);
+                analyzer.connect(audioCtx.destination);
+
+                analyzer.fftSize = 256;
+                analyzer.smoothingTimeConstant = 0.5;
+
+                data = new Uint8Array(analyzer.frequencyBinCount);
+
+                draw();
+            }
+
+            audioCtx.resume();
+        };
+
+        function draw() {
+            analyzer.getByteFrequencyData(data);
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            const radius = 100; // size of the big circle in the middle
+            const maxBarHeight = 150; // maximum length of each rectangle
+
+            // draw the center circle
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+            ctx.fillStyle = "#111";
+            ctx.fill();
+
+            const barWidth = (2 * Math.PI * radius) / data.length;
+
+            for (let i = 0; i < data.length; i++) {
+                const height = (data[i] / 255) * maxBarHeight;
+                const angle = (i / data.length) * Math.PI * 2;
+
+                ctx.save();
+                ctx.translate(centerX, centerY);
+                ctx.rotate(angle);
+
+                ctx.fillStyle = `hsl(${(i / data.length) * 360 + 5}, 80%, 60%)`;
+                // draw rectangle starting from the edge of the circle outward
+                ctx.fillRect(-barWidth / 2, radius, barWidth - 1, height);
+
+                ctx.restore();
+            }
+
+            requestAnimationFrame(draw);
+        }
     </script>
 </body>
 </html>
